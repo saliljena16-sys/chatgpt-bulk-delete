@@ -1,47 +1,45 @@
 # ChatGPT Bulk Delete
 
-I made this extension because deleting ChatGPT chats one at a time gets annoying. It lets you select a bunch of chats and delete them together.
+Clean up old ChatGPT conversations without deleting the ones you want to keep. Search titles, protect favorites and review a batch before you archive or permanently delete it.
 
-It works in Chrome and Microsoft Edge.
+**[Download ZIP](https://github.com/saliljena16-sys/chatgpt-bulk-delete/archive/refs/heads/main.zip)** · [Try the offline demo](#try-it-without-an-account) · [Install](#install-in-chrome-or-edge) · [Report a problem](https://github.com/saliljena16-sys/chatgpt-bulk-delete/issues/new/choose)
 
-## How to install
+![The chat manager with three sample chats selected, one current chat and one pinned chat protected](demo/preview.png)
 
-1. Click the green **Code** button at the top of this page, then click **Download ZIP**.
-2. Extract the ZIP file.
-3. Open a new tab and go to:
-   - Chrome: `chrome://extensions`
-   - Edge: `edge://extensions`
-4. Turn on **Developer mode**, then click **Load unpacked**.
-5. Choose the extracted folder that contains the `manifest.json` file.
-6. Open or refresh [ChatGPT](https://chatgpt.com/). Click the puzzle piece in your browser's toolbar, then select **ChatGPT Bulk Delete**.
+## Try it without an account
 
-You can pin the extension to your toolbar to make it easier to find. Keep the extracted folder on your computer so the extension keeps working.
+Extract the ZIP and open **demo/index.html** in Chrome or Edge. The demo uses sample conversations, runs offline and resets on reload. Try selecting **Repeated titles**, locking a chat, then archiving the rest. Click **Undo archive** to bring them back.
 
-## How to use it
+## Install in Chrome or Edge
 
-1. Open ChatGPT and click the extension.
-2. Click **Load chats**. If you want to see older chats, click **Load more**.
-3. Check the chats you want to delete. You can also search through the chats you've loaded and click **Select visible**.
-4. Click **Review deletion**, check the list, and then click **Delete permanently**.
-5. Refresh ChatGPT to update your sidebar.
+1. Extract the [download](https://github.com/saliljena16-sys/chatgpt-bulk-delete/archive/refs/heads/main.zip) somewhere you can keep it.
+2. Open `chrome://extensions` or `edge://extensions` and turn on **Developer mode**.
+3. Click **Load unpacked** and choose the folder containing `manifest.json`.
+4. Open [ChatGPT](https://chatgpt.com/), sign in and click **ChatGPT Bulk Delete** in the extensions menu. Pin it for easier access.
 
-**Deleted chats can't be recovered**, so double-check the list before confirming. If the extension stops because of an error, check your chat history before trying again. A request might have gone through even if the extension couldn't confirm it.
+To update, replace the files in the same folder, click **Reload** on the extensions page and refresh ChatGPT.
 
-## Privacy
+## A first cleanup
 
-The extension uses your ChatGPT session to load your chat titles and delete the chats you select. It sends requests to ChatGPT, doesn't use analytics, and doesn't save your session token or chat titles in extension storage. You can check the code yourself.
+1. Choose **Load all** to include older history. Search and filters only cover loaded conversations. Set **Older than 90 days** to find chats by their last update.
+2. Use the lock to protect a chat for this session. The conversation open when you launch the manager and chats marked as pinned by ChatGPT start locked. Check the list because pin information may be missing.
+3. Click a title, then **Shift-click** another to select a range. **Select all** includes every unlocked match, even rows below the fold. Switching filters keeps your selection. **Selected** shows the whole batch.
+4. Choose **Archive** first if you might want anything back. The review lists every selected chat. After confirmation, keep the tab open. **Stop** lets the current request finish and skips the rest.
+5. Refresh ChatGPT to update the sidebar. **Undo archive** restores all chats archived in this window. Once you close it, manage archived chats in ChatGPT settings.
 
-It asks for permission to run on the active tab when you click the extension. You don't need to enter your password into it.
+**Permanent deletion cannot be undone.** Every deletion requires review. For 10 or more chats, type `DELETE` as well. A repeated title does not mean the messages are identical. Open a chat in a new tab using the arrow on its row if you need to check.
 
-## A few things to know
+Press **/** to search or **Esc** to leave review or close the manager. The half-circle button switches between light and dark mode.
 
-- Search only looks through chats you've already loaded. Archived chats might not show up.
-- I tested an earlier version on a real ChatGPT account. The later changes were tested with simulated responses, so try it with a chat you don't need first.
-- This extension uses parts of ChatGPT's website that could change, so it might need updates in the future.
-- This is a personal project and isn't affiliated with OpenAI.
+## Privacy and limitations
 
-If you run into a problem, feel free to open an issue. Please don't include your login details, session token, private chats, or screenshots with personal information.
+- Uses `activeTab` and `scripting` when you click the extension. No persistent site access, tracking, third-party servers or extension storage. [How data is handled](PRIVACY.md).
+- The manager uses ChatGPT’s web endpoints, which can change. It only shows the active chats returned by that list. Older, archived or workspace-specific chats may be missing. Avoid changing history in another tab during a batch.
+- If a request fails, the batch stops. A change may have gone through even without a response. Refresh and check your history before retrying. The manager never retries writes automatically.
+- Version 2 was tested with simulated responses. Start with one disposable chat. This independent project is unaffiliated with OpenAI.
 
-## Updating
+## Contribute
 
-Download and extract the new version, then reload the extension from your browser's extensions page. If the folder is in a different location, remove the old extension and use **Load unpacked** again.
+[Development and testing](CONTRIBUTING.md) · [MIT license](LICENSE)
+
+Found a bug? Include your browser version and steps to reproduce it in the offline demo if possible. Please keep chat titles, IDs, account details and tokens out of reports.
