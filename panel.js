@@ -1,32 +1,405 @@
 (() => {
-  const existing = document.getElementById("bulk-chat-host");
-  if (existing) { if (existing.dataset.busy !== "true") existing.remove(); return; }
-  const host = document.createElement("div"); host.id = "bulk-chat-host"; document.documentElement.appendChild(host);
-  const root = host.attachShadow({mode: "open"});
-  root.innerHTML = `<style>
-  :host{all:initial} .overlay{position:fixed;inset:0;z-index:2147483647;background:#0009;display:flex;align-items:center;justify-content:center;font:14px system-ui;color:#18201d}
-  .box{background:#fff;border-radius:16px;width:min(700px,95vw);height:min(760px,92vh);display:flex;flex-direction:column;box-shadow:0 15px 60px #0005;overflow:hidden} header,footer{padding:16px 20px;border-bottom:1px solid #e3e8e5} footer{border-top:1px solid #e3e8e5;border-bottom:0} h1{font-size:20px;margin:0 0 5px} p{margin:5px 0;color:#53645d} .top{display:flex;justify-content:space-between;gap:10px} button,input{font:inherit} button{cursor:pointer;border:1px solid #cbd5d0;border-radius:8px;padding:8px 12px;background:#fff;color:#17231e} button:disabled{opacity:.45;cursor:not-allowed} .danger{background:#b3261e;color:white;border-color:#b3261e} .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px} input[type=search]{flex:1;min-width:180px;padding:9px;border:1px solid #bccac2;border-radius:8px} .list{overflow:auto;flex:1;padding:4px 20px} label.item{display:flex;align-items:flex-start;gap:10px;padding:11px 4px;border-bottom:1px solid #edf0ee;cursor:pointer} label.item span{overflow-wrap:anywhere} small{display:block;color:#718079;margin-top:3px} .status{min-height:20px} .actions{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap} .close{font-size:19px;line-height:1} .review{max-height:180px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:#f6f8f7;padding:10px;border-radius:8px} .hidden{display:none!important}
-  </style><div class="overlay"><section class="box" role="dialog" aria-modal="true" aria-labelledby="bulk-title"><header><div class="top"><div><h1 id="bulk-title">Manage your chats</h1><p>Select conversations to delete. Your chat contents are not loaded.</p></div><button class="close" aria-label="Close">&times;</button></div><div class="row"><input type="search" placeholder="Filter loaded chats" aria-label="Filter loaded chats"><button class="select">Select visible</button><button class="clear">Clear selection</button></div><div class="row"><button class="load">Load chats</button><span class="count">0 loaded &middot; 0 selected</span></div></header><div class="list" aria-live="polite"></div><footer><p class="status" role="status"></p><div class="review hidden"></div><div class="actions"><span class="note">Only loaded chats appear. Archived chats may not be listed.</span><button class="danger next" disabled>Review deletion</button><button class="cancel hidden">Back</button><button class="danger confirm hidden">Delete permanently</button></div></footer></section></div>`;
-  const $ = s => root.querySelector(s), list = $(".list"), status = $(".status");
-  let token = "", chats = [], offset = 0, more = true, busy = false, review = false; const selected = new Set();
-  const setStatus = text => { status.textContent = text; };
-  function visible() { const q = $("input").value.trim().toLowerCase(); return chats.filter(c => c.title.toLowerCase().includes(q)); }
+  // The demo is a local file with a fake transport. Never substitute it on ChatGPT.
+  const live = location.origin === "https://chatgpt.com";
+  const demo = !live && location.protocol === "file:" && globalThis.BulkDemo;
+  if (!live && !demo) return;
+  if (globalThis.closeBulkChat) return globalThis.closeBulkChat();
+
+  const {getToken, readPage, changeChat} = BulkChatCore;
+  const {History, matches, runBatch} = BulkHistory;
+  const {icon, layout, css} = BulkView;
+  const fetcher = live ? (path, options) => fetch("https://chatgpt.com" + path, options) : demo.fetch;
+  const currentId = live ? location.pathname.match(/\/c\/([^/]+)/)?.[1] : demo.currentId;
+  const host = document.createElement("div");
+  const root = host.attachShadow({mode: live ? "closed" : "open"});
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(css);
+  root.adoptedStyleSheets = [sheet];
+  // Only the bundled static template goes through the HTML parser.
+  root.innerHTML = layout;
+  document.documentElement.append(host);
+  const $ = selector => root.querySelector(selector);
+  const dialog = $("dialog");
+  const search = $("input[type=search]");
+  const list = $("#list");
+  const tabs = [...root.querySelectorAll("[data-group]")];
+  const history = new History();
+  const uncertainIds = new Set();
+  const safety = $("#safety input");
+  const needsPhrase = () => action === "delete" && targets.length >= 10;
+  safety.oninput = () => { $("#confirm").disabled = safety.value !== "DELETE"; };
+  const dayFormat = new Intl.DateTimeFormat(undefined, {month: "short", day: "numeric", year: "numeric"});
+  const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const plural = n => n === 1 ? "1 chat" : n.toLocaleString() + " chats";
+  const names = {delete: "Delete", archive: "Archive", restore: "Restore"};
+  const past = {delete: "Deleted", archive: "Archived", restore: "Restored"};
+  let phase = "browse", token, group = "all", anchorId, action, targets;
+  let shown = [], limit = 100, stop = false, failed = false;
+  let message = "";
+
+  function element(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function showMessage(text = "", warn = false) {
+    message = text;
+    $("#notice").textContent = text;
+    $("#notice").hidden = !text;
+    $("#notice").classList.toggle("warn", warn);
+  }
+
+  function close() {
+    if (phase === "running") return;
+    stop = true;
+    dialog.close();
+    host.remove();
+    delete globalThis.closeBulkChat;
+    token = undefined;
+  }
+
+  globalThis.closeBulkChat = close;
+  $("#close").onclick = close;
+  dialog.oncancel = e => {
+    e.preventDefault();
+    if (phase === "review") back();
+    else if (!$("#tips").hidden) $("#help").click();
+    else close();
+  };
+  dialog.onkeydown = e => {
+    if (e.key === "/" && e.target !== search && phase === "browse" && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      search.focus();
+      search.select();
+    }
+    e.stopPropagation();
+  };
+  dialog.classList.toggle("dark", matchMedia("(prefers-color-scheme: dark)").matches);
+  $("#theme").onclick = () => dialog.classList.toggle("dark");
+  $("#help").onclick = () => {
+    $("#tips").hidden = !$("#tips").hidden;
+    $("#help").setAttribute("aria-expanded", String(!$("#tips").hidden));
+  };
+
+  function filters() {
+    return matches([...history.rows.values()], {
+      query: search.value, age: $("#age").value, order: $("#order").value,
+      group, selected: history.selected, kept: history.kept
+    });
+  }
+
   function sync() {
-    host.dataset.busy = String(busy);
-    $(".count").textContent = `${chats.length} loaded · ${selected.size} selected`;
-    $(".load").disabled = busy || !more || review; $(".load").textContent = more ? (offset ? "Load more" : "Load chats") : "All available chats loaded";
-    $(".next").disabled = busy || !selected.size; $(".select").disabled = busy || review; $(".clear").disabled = busy || review; $("input").disabled = busy || review; $(".close").disabled = busy;
-    $(".next").classList.toggle("hidden", review); $(".confirm").classList.toggle("hidden", !review); $(".cancel").classList.toggle("hidden", !review); $(".review").classList.toggle("hidden", !review); $(".confirm").disabled = busy; $(".cancel").disabled = busy;
+    const {rows, selected, kept, archived, total, more} = history;
+    const loading = phase === "loading";
+    const review = phase === "review";
+    const running = phase === "running";
+    const browsing = !review && !running;
+    $("#heading").textContent = browsing ? "Manage chats" : names[action] + " " + plural(targets.length) + (review ? "?" : "");
+    const count = rows.size.toLocaleString() + (more && total !== null ? " of " + total.toLocaleString() : "");
+    $("#count").textContent = (demo ? "Demo · " : "") +
+      (loading && !rows.size ? "Loading chats…" : count + " loaded" + (kept.size ? " · " + kept.size + " protected" : ""));
+    $("#close").disabled = running;
+    $("#help").hidden = !browsing;
+    if (!browsing) {
+      $("#tips").hidden = true;
+      $("#help").setAttribute("aria-expanded", "false");
+    }
+    $("#filters").hidden = $("#bar").hidden = !browsing;
+    list.hidden = running;
+    $("#progress").hidden = !running;
+    $("footer").hidden = running;
+    $("#paging").hidden = !browsing || (!more && !failed);
+    $("#more").textContent = loading ? "Stop loading" : failed ? "Try again" : "Load more";
+    $("#loadAll").hidden = loading || failed || !rows.size;
+    $("#undoBar").hidden = !browsing || !archived.size;
+    $("#undoCount").textContent = plural(archived.size) + " archived this session";
+    $("#undo").disabled = loading;
+    $("#safety").hidden = !review || !needsPhrase();
+    $("#back").hidden = $("#confirm").hidden = !review;
+    for (const id of ["archive", "delete", "clear"]) {
+      $("#" + id).disabled = phase !== "browse" || !selected.size;
+      $("#" + id).hidden = !browsing || (id === "clear" && !selected.size);
+    }
+    if (!browsing) return;
+    const selectable = shown.filter(c => !kept.has(c.id));
+    const checked = selectable.filter(c => selected.has(c.id)).length;
+    $("#all").disabled = loading || !selectable.length;
+    $("#all").checked = checked > 0 && checked === selectable.length;
+    $("#all").indeterminate = checked > 0 && checked < selectable.length;
+    $("#matches").textContent = group === "kept" ? plural(shown.length) + " protected" :
+      ($("#all").checked ? "Deselect" : "Select") + " all (" + selectable.length + ")";
+    $("#badge").textContent = selected.size;
+    for (const tab of tabs) tab.setAttribute("aria-pressed", String(tab.dataset.group === group));
+    const hidden = selected.size - checked;
+    $("#selection").replaceChildren(
+      selected.size + " selected",
+      element("small", hidden ? "hiddenCount" : "", hidden ? hidden + " outside this view" : "Shift-click to select a range")
+    );
   }
-  function render() {
-    list.replaceChildren(); for (const chat of visible()) { const label = document.createElement("label"); label.className = "item"; const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = selected.has(chat.id); cb.disabled = busy || review; cb.addEventListener("change", () => { cb.checked ? selected.add(chat.id) : selected.delete(chat.id); sync(); }); const span = document.createElement("span"); span.textContent = chat.title; if (chat.updated) { const small = document.createElement("small"); const date = new Date(chat.updated); small.textContent = Number.isNaN(date.valueOf()) ? "" : `Updated ${date.toLocaleDateString()}`; span.appendChild(small); } label.append(cb,span); list.appendChild(label); } sync();
+
+  function row(chat, review) {
+    const {id, title, time, pinned, current} = chat;
+    const locked = history.kept.has(id);
+    const item = element("div", review ? "item review" : "item");
+    const name = element("bdi", "title", title);
+    name.title = title;
+    if (review) {
+      item.innerHTML = icon("check");
+      name.classList.add("grow");
+      item.append(name);
+    } else {
+      const label = element("label", "grow");
+      const box = element("input");
+      box.type = "checkbox";
+      box.checked = history.selected.has(id);
+      box.disabled = locked || phase === "loading";
+      item.classList.toggle("chosen", box.checked);
+      label.append(box, name);
+      if (current || pinned) label.append(element("span", "tag", current ? "Current" : "Pinned"));
+      item.append(label);
+      box.onclick = e => {
+        const start = shown.findIndex(c => c.id === anchorId);
+        const end = shown.indexOf(chat);
+        const range = e.shiftKey && start !== -1;
+        history.choose(range ? shown.slice(Math.min(start, end), Math.max(start, end) + 1) : [chat], box.checked);
+        anchorId = id;
+        if (range || group === "selected") render(false, id);
+        else {
+          item.classList.toggle("chosen", box.checked);
+          sync();
+        }
+      };
+    }
+    if (live) {
+      const open = element("a", "flat square");
+      open.innerHTML = icon("link");
+      open.href = "https://chatgpt.com/c/" + id;
+      open.target = "_blank";
+      open.rel = "noopener noreferrer";
+      open.title = "Open in a new tab";
+      open.setAttribute("aria-label", "Open " + title);
+      item.append(open);
+    }
+    const date = element("time", "", time === null ? "No date" : dayFormat.format(time));
+    if (time !== null) date.title = new Date(time).toLocaleString();
+    item.append(date);
+    if (!review) {
+      const lock = element("button", "square flat");
+      lock.innerHTML = icon(locked ? "lock" : "unlock");
+      lock.disabled = phase === "loading" || uncertainIds.has(id);
+      lock.title = uncertainIds.has(id) ? "Reopen to verify this chat" : locked ? "Remove protection" : "Protect for this session";
+      lock.setAttribute("aria-label", lock.title + " - " + title);
+      lock.setAttribute("aria-pressed", String(locked));
+      lock.onclick = () => {
+        history.protect(id, !locked);
+        render(false, id, "button");
+      };
+      item.append(lock);
+    }
+    return item;
   }
-  $(".close").onclick = () => host.remove(); $("input").oninput = render;
-  $(".select").onclick = () => { visible().forEach(c => selected.add(c.id)); render(); };
-  $(".clear").onclick = () => { selected.clear(); render(); };
-  $(".load").onclick = async () => { busy = true; sync(); setStatus("Loading chats…"); try { if (!token) token = await BulkChatCore.getToken(fetch); const page = await BulkChatCore.listPage(fetch, token, offset); offset += page.length; more = page.length === 100; const ids = new Set(chats.map(c => c.id)); for (const chat of page) if (!ids.has(chat.id)) {chats.push(chat);ids.add(chat.id);} setStatus(more ? "Load more to see older chats." : "All available chats loaded."); } catch(e) { setStatus(e.message); } finally { busy = false; render(); } };
-  $(".next").onclick = () => { review = true; $(".review").textContent = chats.filter(c => selected.has(c.id)).map(c => `• ${c.title}`).join("\n"); setStatus(`Review ${selected.size} selected chat(s). Deletion cannot be undone.`); render(); };
-  $(".cancel").onclick = () => { review = false; setStatus("Deletion canceled."); render(); };
-  $(".confirm").onclick = async () => { if (!review || !selected.size || busy) return; busy = true; const targets = chats.filter(c => selected.has(c.id)); render(); let done = 0; try { for (const chat of targets) { setStatus(`Deleting ${done + 1} of ${targets.length}: ${chat.title}`); await BulkChatCore.deleteChat(fetch, token, chat.id); selected.delete(chat.id); chats = chats.filter(c => c.id !== chat.id); done++; offset = Math.max(0, offset - 1); } setStatus(`Deleted ${done} chat(s). Refresh ChatGPT to update its sidebar.`); } catch(e) { setStatus(`Stopped after ${done} confirmed deletion(s). ${e.message}`); } finally { busy = false; review = false; render(); } };
-  render();
+
+  function reset() {
+    group = "all";
+    search.value = $("#age").value = "";
+    render();
+    search.focus();
+  }
+
+  function emptyState() {
+    const empty = element("div", "empty");
+    empty.innerHTML = icon("search");
+    const filtered = search.value || $("#age").value || group !== "all";
+    const title = phase === "loading" ? "Loading chats…" : failed && !history.rows.size ? "Couldn't load chats"
+      : filtered ? "No matching chats" : "No chats to show";
+    empty.append(element("h2", "", title));
+    if (filtered) {
+      const clear = element("button", "", "Reset filters");
+      clear.onclick = reset;
+      empty.append(clear);
+    }
+    if (history.more && !failed && phase !== "loading") empty.append(element("p", "", "Load more to check older chats."));
+    return empty;
+  }
+
+  function render(resetScroll = true, focusId, control = "input") {
+    if (resetScroll) {
+      list.scrollTop = 0;
+      limit = 100;
+      anchorId = undefined;
+    }
+    const review = phase === "review";
+    shown = review ? targets : filters();
+    const fragment = document.createDocumentFragment();
+    let focus;
+    for (const chat of shown.slice(0, limit)) {
+      const node = row(chat, review);
+      if (chat.id === focusId) focus = node.querySelector(control);
+      fragment.append(node);
+    }
+    if (shown.length > limit) {
+      const next = element("button", "moreRows", "Show more (" + (shown.length - limit) + " remaining)");
+      next.onclick = () => {
+        const first = shown[limit].id;
+        limit += 100;
+        render(false, first);
+      };
+      fragment.append(next);
+    }
+    if (!shown.length) fragment.append(emptyState());
+    list.replaceChildren(fragment);
+    focus?.focus({preventScroll: true});
+    if (!review && !message) {
+      const repeated = group === "repeated";
+      $("#notice").hidden = !repeated;
+      $("#notice").textContent = repeated ? "These loaded chats share a title. Their messages may be different." : "";
+    }
+    sync();
+  }
+
+  for (const tab of tabs) tab.onclick = () => {
+    group = tab.dataset.group;
+    // Selected and Protected are inspection views. Show everything in them.
+    if (group === "selected" || group === "kept") search.value = $("#age").value = "";
+    if (group === "repeated") $("#order").value = "title";
+    render();
+  };
+  search.oninput = $("#age").onchange = $("#order").onchange = () => render();
+  $("#all").onchange = () => {
+    history.choose(shown, $("#all").checked);
+    anchorId = undefined;
+    render(false);
+  };
+  $("#clear").onclick = () => {
+    history.selected.clear();
+    if (group === "selected") group = "all";
+    render();
+  };
+
+  async function load(all) {
+    if (phase !== "browse") return;
+    phase = "loading";
+    stop = failed = false;
+    showMessage();
+    render(false);
+    try {
+      if (!token) token = await getToken(fetcher);
+      while (history.more && !stop) {
+        const page = await readPage(fetcher, token, history.offset);
+        if (!host.isConnected || stop) break;
+        const before = history.rows.size;
+        history.add(page, currentId);
+        if (page.more && before === history.rows.size && page.chats.length) {
+          history.more = false;
+          showMessage("ChatGPT repeated a page. Reopen the manager to refresh your list.", true);
+          break;
+        }
+        if (!all || !history.more) break;
+        render(false);
+        await pause(400);
+      }
+    } catch (error) {
+      failed = true;
+      showMessage(error.message, true);
+    } finally {
+      phase = "browse";
+      if (host.isConnected) render(false);
+    }
+  }
+
+  $("#more").onclick = () => {
+    if (phase === "loading") {
+      stop = true;
+      $("#more").textContent = "Stopping…";
+    } else load(false);
+  };
+  $("#loadAll").onclick = () => load(true);
+
+  function review(kind) {
+    if (phase !== "browse") return;
+    targets = history.targets(kind);
+    if (!targets.length) return;
+    action = kind;
+    phase = "review";
+    const descriptions = {
+      delete: "Permanent deletion can't be undone. Check every title below, including chats outside your filters.",
+      archive: "You can restore these chats here until you close this window, or later in ChatGPT settings.",
+      restore: "These chats will return to your ChatGPT history."
+    };
+    showMessage(descriptions[action], action === "delete");
+    $("#selection").textContent = plural(targets.length) + " to " + action;
+    safety.value = "";
+    $("#confirm").disabled = needsPhrase();
+    $("#confirm").className = action === "delete" ? "confirmDelete" : "primary";
+    $("#confirm").textContent = action === "delete" ? "Delete permanently" : names[action] + " " + plural(targets.length);
+    render();
+    $("#back").focus();
+  }
+
+  function back() {
+    if (phase !== "review") return;
+    phase = "browse";
+    showMessage();
+    render();
+    $(action === "restore" ? "#undo" : "#" + action).focus();
+    targets = undefined;
+  }
+
+  $("#archive").onclick = () => review("archive");
+  $("#delete").onclick = () => review("delete");
+  $("#undo").onclick = () => review("restore");
+  $("#back").onclick = back;
+  $("#stop").onclick = () => {
+    stop = true;
+    $("#stop").disabled = true;
+    $("#stop").textContent = "Stopping…";
+  };
+  $("#confirm").onclick = async () => {
+    if (phase !== "review" || (needsPhrase() && safety.value !== "DELETE")) return;
+    phase = "running";
+    stop = false;
+    showMessage();
+    sync();
+    list.replaceChildren();
+    $("#stop").textContent = "Stop after current chat";
+    $("#stop").disabled = false;
+    $("#stop").focus();
+    $("progress").max = targets.length;
+    function progress(n) {
+      $("progress").value = n;
+      $("#operation").textContent = past[action] + " " + n + " of " + targets.length;
+    }
+    progress(0);
+    const result = await runBatch({
+      targets,
+      send: chat => changeChat(fetcher, token, chat.id, action),
+      confirmed(chat, done) {
+        history.confirmed(chat, action);
+        progress(done);
+      },
+      stopped: () => stop || !host.isConnected,
+      wait: () => pause(350)
+    });
+    const {done, error, uncertain} = result;
+    const summary = past[action] + " " + done + " of " + plural(targets.length) + ". ";
+    if (error) {
+      // Never leave the uncertain item queued. Require a fresh list to act on it again.
+      uncertainIds.add(uncertain.id);
+      if (history.rows.has(uncertain.id)) history.protect(uncertain.id, true);
+      history.archived.delete(uncertain.id);
+      showMessage(summary + error.message + " One change is unverified. Refresh ChatGPT and check your history before retrying.", true);
+    } else {
+      showMessage(summary + (done < targets.length ? "Stopped. " : "") + "Refresh ChatGPT to update the sidebar.");
+    }
+    phase = "browse";
+    targets = undefined;
+    if (group === "selected" && !history.selected.size) group = "all";
+    render();
+    search.focus();
+  };
+
+  dialog.showModal();
+  load(false);
 })();

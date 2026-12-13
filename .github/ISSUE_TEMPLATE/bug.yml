@@ -1,0 +1,28 @@
+name: Bug report
+description: Report unexpected behavior in the manager or offline demo.
+body:
+  - type: markdown
+    attributes:
+      value: Please omit chat titles, IDs, credentials, tokens, network logs and screenshots of real chats.
+  - type: input
+    id: versions
+    attributes:
+      label: Browser and extension versions
+      placeholder: Chrome or Edge version, extension version
+    validations:
+      required: true
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Where did it happen?
+      options:
+        - Offline demo
+        - ChatGPT
+        - Both
+  - type: textarea
+    id: steps
+    attributes:
+      label: What did you try, what did you expect and what happened?
+      description: Use sample data and mention whether a batch was interrupted.
+    validations:
+      required: true

@@ -1,9 +1,15 @@
 {
   "manifest_version": 3,
   "name": "ChatGPT Bulk Delete",
-  "version": "1.0.0",
-  "description": "Select and delete multiple ChatGPT conversations after confirmation.",
+  "version": "2.0.0",
+  "description": "Find old chats and repeated titles, protect favorites, then review and archive or delete selected ChatGPT conversations.",
   "permissions": ["activeTab", "scripting"],
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
   "action": {"default_title": "Manage ChatGPT chats"},
   "background": {"service_worker": "background.js"}
 }
